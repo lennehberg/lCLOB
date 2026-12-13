@@ -1,0 +1,4 @@
+Invalid limit: 50 (must be 100 or 5000)
+Usage: clob [-l <limit>] [-L <level>]
+  -l <limit>  price levels per side in each order book snapshot: 100 (default) or 5000
+  -L <level>  log level: d=Debug (default), i=Info, w=Warn, e=Error, n=None (case-insensitive)

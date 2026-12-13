@@ -1,0 +1,354 @@
+diff -ruN a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2026-12-13 01:10:01
++++ b/CMakeLists.txt	2026-12-13 01:10:01
+@@ -4,8 +4,35 @@
+ # for ZED
+ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ 
++# Optional sanitizer build (use a separate build directory), e.g.
++#   -DCLOB_SANITIZERS=address,undefined   or   -DCLOB_SANITIZERS=thread
++set(CLOB_SANITIZERS "" CACHE STRING "Value for -fsanitize= (empty: no sanitizers)")
++if(CLOB_SANITIZERS)
++    add_compile_options(-fsanitize=${CLOB_SANITIZERS} -fno-omit-frame-pointer -g)
++    add_link_options(-fsanitize=${CLOB_SANITIZERS})
++    if(CLOB_SANITIZERS MATCHES "undefined")
++        add_compile_options(-fno-sanitize-recover=undefined)
++    endif()
++endif()
++
+ find_package(binance-connector-cpp CONFIG REQUIRED COMPONENTS spot)
+ 
+-add_executable(clob main.cpp src/Book.cpp src/Stream.cpp)
+-target_compile_features(clob PRIVATE cxx_std_20)
+-target_link_libraries(clob PRIVATE binance::spot)
++# Order book logic, shared by the application and the tests.
++add_library(clob_core STATIC src/Book.cpp src/Stream.cpp)
++target_include_directories(clob_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
++target_compile_features(clob_core PUBLIC cxx_std_20)
++target_link_libraries(clob_core PUBLIC binance::spot)
++
++# The Binance network connector: defines defaultConnector() (see include/Connector.h).
++# The offline tests link a fake one instead.
++add_library(clob_binance_connector OBJECT src/Connector.cpp)
++target_link_libraries(clob_binance_connector PUBLIC clob_core)
++
++add_executable(clob main.cpp)
++target_link_libraries(clob PRIVATE clob_binance_connector)   # brings clob_core
++
++option(CLOB_BUILD_TESTS "Build the test suite (tests/)" ON)
++if(CLOB_BUILD_TESTS)
++    enable_testing()
++    add_subdirectory(tests)
++endif()
+diff -ruN a/include/Book.h b/include/Book.h
+--- a/include/Book.h	2026-12-13 01:10:01
++++ b/include/Book.h	2026-12-13 01:10:01
+@@ -1,3 +1,4 @@
++#pragma once
+ #include "Stream.h"
+ #include <atomic>
+ #include <binance/common/decimal.hpp>
+@@ -41,13 +42,17 @@
+     std::jthread worker_;
+     std::atomic_bool terminated{false};
+ 
+-    SymbolStruct(std::string symbol) : symbol_(symbol), stream_(symbol) {}
++    SymbolStruct(std::string symbol, MarketDataConnector& connector = defaultConnector()) :
++    symbol_(symbol), stream_(symbol, connector) {}
+ };
+ 
+ class Book {
+     private:
++        MarketDataConnector& connector_;
+         std::unordered_map<std::string, struct SymbolStruct> symbols_;
+ 
++        friend struct BookTestAccess;   // test seam: tests/support/BookTestAccess.h
++
+         void start(SymbolStruct& symbolStruct);
+ 
+         void updateSymbolTree(SymbolStruct& symbolStruct, std::stop_token stop);
+@@ -62,6 +67,9 @@
+ 
+ 
+     public:
++        Book();   // uses defaultConnector()
++        explicit Book(MarketDataConnector& connector);
++
+         int addSymbol(std::string symbol);
+ 
+         int removeSymbol(std::string symbol);
+diff -ruN a/include/BookInternal.h b/include/BookInternal.h
+--- a/include/BookInternal.h	1970-01-01 02:00:00
++++ b/include/BookInternal.h	2026-12-13 01:10:01
+@@ -0,0 +1,22 @@
++#pragma once
++// Internal helpers of Book.cpp, exposed only so they can be unit tested.
++// Not part of Book's public interface.
++#include "Book.h"
++#include <cstdint>
++#include <optional>
++#include <string>
++
++namespace book_internal {
++
++    // Drops the events that cannot be applied (other or missing symbol, missing or invalid
++    // update IDs, missing bids/asks, already covered by lastCheckedID) and checks that the rest
++    // continue lastCheckedID without a gap. False on a gap; the batch then keeps the events
++    // from the gap on.
++    bool checkEvents(Batch& eventsBatch, std::int64_t lastCheckedID, std::string symbol);
++
++    // Sets each [price, quantity] level in tree; a zero quantity removes the level.
++    // Throws on a malformed level, a non-positive price or a negative quantity.
++    // Defined in Book.cpp, instantiated for BidTree and AskTree.
++    void updateTree(auto& tree, const std::optional<Levels>& updates);
++
++}
+diff -ruN a/include/Connector.h b/include/Connector.h
+--- a/include/Connector.h	1970-01-01 02:00:00
++++ b/include/Connector.h	2026-12-13 01:10:01
+@@ -0,0 +1,52 @@
++#pragma once
++// Network boundary of the order book (test seam).
++//
++// These interfaces cover exactly the binance-connector-cpp calls SymbolStream makes.
++// The production implementation (src/Connector.cpp) forwards each call 1:1 to the
++// connector, keeping the original call order and object lifetimes. The tests link a
++// scripted fake instead (tests/support/FakeConnector.h), so they run offline.
++#include <binance/spot/rest_api/models/depth_response.hpp>
++#include <binance/spot/websocket_streams/models/diff_book_depth_response.hpp>
++#include <chrono>
++#include <functional>
++#include <memory>
++#include <string>
++
++// One WebSocket connection carrying a single <symbol>@depth subscription.
++// Destroying it releases the connection (like destroying the connector objects).
++class DepthStreamConnection {
++    public:
++        virtual ~DepthStreamConnection() = default;
++
++        // connection.diff_book_depth({.symbol = symbol})
++        virtual void subscribeDiffDepth(const std::string& symbol) = 0;
++
++        // stream.on_message(callback). Runs on the connector's I/O thread.
++        virtual void onMessage(
++            std::function<void(const binance::spot::websocket_streams::DiffBookDepthResponse&)> callback) = 0;
++
++        // stream.wait_subscribed(timeout)
++        virtual void waitSubscribed(std::chrono::milliseconds timeout) = 0;
++
++        // stream.unsubscribe(): no callback starts once it returns.
++        virtual void unsubscribe() noexcept = 0;
++
++        // connection.disconnect()
++        virtual void disconnect() = 0;
++};
++
++class MarketDataConnector {
++    public:
++        virtual ~MarketDataConnector() = default;
++
++        // SpotWebsocketStreams::production({}).connect()
++        virtual std::unique_ptr<DepthStreamConnection> connect() = 0;
++
++        // SpotRestApi::production({}).depth({.symbol = symbol}).data()
++        virtual binance::spot::rest_api::DepthResponse getDepthSnapshot(const std::string& symbol) = 0;
++};
++
++// Connector used when none is injected (Book(), SymbolStream(symbol)).
++// The application links the Binance implementation (src/Connector.cpp);
++// the offline test executables link a fake one instead.
++MarketDataConnector& defaultConnector();
+diff -ruN a/include/Stream.h b/include/Stream.h
+--- a/include/Stream.h	2026-12-13 01:10:01
++++ b/include/Stream.h	2026-12-13 01:10:01
+@@ -1,3 +1,5 @@
++#pragma once
++#include "Connector.h"
+ #include <binance/common/logger.hpp>
+ #include <binance/common/websocket_common.hpp>
+ #include <binance/common/websocket_streams.hpp>
+@@ -25,28 +27,27 @@
+     private:
+         std::string symbol_;
+         Batch pending_;
+-        SpotWebsocketStreams client_;
+-        WebsocketStreamsConnection connection_;
++        MarketDataConnector& connector_;
+         std::mutex pending_mutex_ = {};
+         std::condition_variable_any pending_cv_ = {};
+-        common::WebsocketStream<DiffBookDepthResponse> stream_;
++        // Owns the connector's client, connection and stream (see include/Connector.h).
++        std::unique_ptr<DepthStreamConnection> connection_;
+ 
+         int wait_sub_seconds = 5;
+ 
+         void safeUpdatePending(const DiffBookDepthResponse& event);
+ 
+     public:
+-        SymbolStream(std::string symbol) :
++        SymbolStream(std::string symbol, MarketDataConnector& connector = defaultConnector()) :
+         symbol_(symbol),
+-        client_(SpotWebsocketStreams::production({})),
+-        connection_(client_.connect()) {
+-            const DiffBookDepthParams params{.symbol = symbol_};
+-            stream_ = connection_.diff_book_depth(params);
+-            stream_.on_message([this](const auto& event) {
++        connector_(connector),
++        connection_(connector_.connect()) {
++            connection_->subscribeDiffDepth(symbol_);
++            connection_->onMessage([this](const auto& event) {
+                 safeUpdatePending(event);
+             });
+ 
+-            stream_.wait_subscribed(std::chrono::seconds{wait_sub_seconds});
++            connection_->waitSubscribed(std::chrono::seconds{wait_sub_seconds});
+ 
+         }
+ 
+@@ -55,10 +56,10 @@
+         bool safeSwapPending(Batch& batch, std::stop_token stop);
+ 
+         void stop() noexcept {
+-            stream_.unsubscribe();
++            connection_->unsubscribe();
+ 
+             try {
+-                connection_.disconnect();
++                connection_->disconnect();
+             } catch (const std::exception& e) {
+                 std::fprintf(stderr, "Disconnect failed for %s: %s\n",
+                              symbol_.c_str(), e.what());
+diff -ruN a/src/Book.cpp b/src/Book.cpp
+--- a/src/Book.cpp	2026-12-13 01:10:01
++++ b/src/Book.cpp	2026-12-13 01:10:01
+@@ -1,4 +1,5 @@
+ #include "../include/Book.h"
++#include "../include/BookInternal.h"
+ #include <binance/common/errors.hpp>
+ #include <binance/common/logger.hpp>
+ #include <binance/spot/rest_api/models/depth_response.hpp>
+@@ -15,7 +16,7 @@
+ #include <utility>
+ #include "../include/Timing.h"
+ 
+-namespace  {
++namespace book_internal {
+     template <typename... Args>
+     void logMessage(common::LogLevel level, std::format_string<Args...> format,
+                     Args&&... args) noexcept {
+@@ -122,8 +123,16 @@
+         std::cout << "=============================" << std::endl;
+     }
+ 
++    template void updateTree(BidTree& tree, const std::optional<Levels>& updates);
++    template void updateTree(AskTree& tree, const std::optional<Levels>& updates);
+ }
+ 
++using namespace book_internal;
++
++Book::Book() : Book(defaultConnector()) {}
++
++Book::Book(MarketDataConnector& connector) : connector_(connector) {}
++
+ void Book::applySnapshot(SymbolStruct& symbolStruct, const rest_api::DepthResponse& snapshot) {
+     const auto started = timing::Clock::now();
+ 
+@@ -255,12 +264,12 @@
+ int Book::addSymbol(std::string symbol) {
+     bool inserted = false;
+     try {
+-        auto [it, insert] = symbols_.try_emplace(symbol, symbol);
++        auto [it, insert] = symbols_.try_emplace(symbol, symbol, connector_);
+         inserted = insert;
+         if (insert) start(it->second);
+         else if (it->second.terminated) {
+             removeSymbol(symbol);
+-            auto [it, insert] = symbols_.try_emplace(symbol, symbol);
++            auto [it, insert] = symbols_.try_emplace(symbol, symbol, connector_);
+             inserted = insert;
+             if (insert) start(it->second);
+         }
+diff -ruN a/src/Connector.cpp b/src/Connector.cpp
+--- a/src/Connector.cpp	1970-01-01 02:00:00
++++ b/src/Connector.cpp	2026-12-13 01:10:01
+@@ -0,0 +1,64 @@
++// Production MarketDataConnector: forwards 1:1 to binance-connector-cpp.
++// This is the code SymbolStream used to run inline (see include/Connector.h).
++#include "../include/Connector.h"
++#include <binance/spot/rest_api.hpp>
++#include <binance/spot/websocket_streams.hpp>
++#include <utility>
++
++using namespace binance;
++using namespace binance::spot;
++using namespace binance::spot::websocket_streams;
++
++namespace {
++
++    // Owns the connector objects SymbolStream used to hold, declared in the same order
++    // (so they are also destroyed in the same order: stream, connection, client).
++    class BinanceDepthStreamConnection final : public DepthStreamConnection {
++        public:
++            BinanceDepthStreamConnection() :
++            client_(SpotWebsocketStreams::production({})),
++            connection_(client_.connect()) {}
++
++            void subscribeDiffDepth(const std::string& symbol) override {
++                const DiffBookDepthParams params{.symbol = symbol};
++                stream_ = connection_.diff_book_depth(params);
++            }
++
++            void onMessage(std::function<void(const DiffBookDepthResponse&)> callback) override {
++                stream_.on_message(std::move(callback));
++            }
++
++            void waitSubscribed(std::chrono::milliseconds timeout) override {
++                stream_.wait_subscribed(timeout);
++            }
++
++            void unsubscribe() noexcept override { stream_.unsubscribe(); }
++
++            void disconnect() override { connection_.disconnect(); }
++
++        private:
++            SpotWebsocketStreams client_;
++            WebsocketStreamsConnection connection_;
++            common::WebsocketStream<DiffBookDepthResponse> stream_;
++    };
++
++    class BinanceConnector final : public MarketDataConnector {
++        public:
++            std::unique_ptr<DepthStreamConnection> connect() override {
++                return std::make_unique<BinanceDepthStreamConnection>();
++            }
++
++            rest_api::DepthResponse getDepthSnapshot(const std::string& symbol) override {
++                const auto client = SpotRestApi::production({});
++                const rest_api::DepthParams params{.symbol = symbol};
++                const auto response = client.depth(params);
++                return response.data();
++            }
++    };
++
++}
++
++MarketDataConnector& defaultConnector() {
++    static BinanceConnector connector;
++    return connector;
++}
+diff -ruN a/src/Stream.cpp b/src/Stream.cpp
+--- a/src/Stream.cpp	2026-12-13 01:10:01
++++ b/src/Stream.cpp	2026-12-13 01:10:01
+@@ -55,10 +55,7 @@
+ rest_api::DepthResponse SymbolStream::getSnapshot() {
+     const auto started = timing::Clock::now();
+ 
+-    const auto client = SpotRestApi::production({});
+-    const rest_api::DepthParams params{.symbol = symbol_};
+-    const auto response = client.depth(params);
+-    auto snapshot = response.data();
++    auto snapshot = connector_.getDepthSnapshot(symbol_);
+ 
+     if (common::Logger::enabled(common::LogLevel::Info)) {
+         common::Logger::info(std::format(
