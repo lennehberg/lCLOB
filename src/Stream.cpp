@@ -11,17 +11,23 @@
 #include <format>
 
 void SymbolStream::safeUpdatePending(const DiffBookDepthResponse& event) {
+    // timing for logging
     const auto receivedAt = timing::unixMS();
     std::size_t pendingSize;
 
+    // update the pending deque under queue with
+    // incoming events from stream
     {
         std::lock_guard lock(pending_mutex_);
         pending_.push_back(event);
         pendingSize = pending_.size();
     }
 
+    // once an event arrives, notify the book's worker
+    // waiting on events
     pending_cv_.notify_one();
 
+    // logging
     if (common::Logger::enabled(common::LogLevel::Debug)) {
         common::Logger::debug(std::format(
             "{} event_received U={} u={} received_ms={} "
@@ -37,6 +43,8 @@ void SymbolStream::safeUpdatePending(const DiffBookDepthResponse& event) {
 }
 
 bool SymbolStream::safeSwapPending(Batch& batch, std::stop_token stop) {
+    // only swap if the worker's batch is empty
+    // stop if necessary
     if (!batch.empty()) return !stop.stop_requested();
 
     std::unique_lock lock(pending_mutex_);
@@ -46,6 +54,7 @@ bool SymbolStream::safeSwapPending(Batch& batch, std::stop_token stop) {
         return !pending_.empty();
     });
 
+    // stop waiting for events if symbol is removed
     if (stop.stop_requested()) return false;
 
     pending_.swap(batch); // runs in O(1)

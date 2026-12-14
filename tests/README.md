@@ -193,10 +193,10 @@ run the real `clob` binary with only offline-safe commands (no `a`), optionally 
 (`*.args`), and compare its stdout byte for byte with `*.out` (and its exit status and stderr
 where `*.status` / `*.err` exist).
 
-The command line is `clob [-l <limit>]`: `<limit>`, the price levels per side requested in each
+The command line is `clob [-l <limit>] [-L <level>]`: `<limit>`, the price levels per side requested in each
 order book snapshot, is 100 (the default) or 5000. The in-process tests check that each accepted
 form reaches the connector before the first snapshot request and that anything else is rejected
-(the problem and the usage on stderr, exit status 1, nothing started); the golden sessions check
+(the problem and the usage on stdout, exit status 1, nothing started); the golden sessions check
 one accepted and one rejected value on the real binary; a live test checks that the limit
 reaches Binance.
 
@@ -217,7 +217,8 @@ tests/
   concurrency/              test_concurrency
   stress/                   test_stress
   cli/                      cli_main.cpp (renamed main), CliRunner, test_cli,
-                            test_cli_runner_selftest, run_cli_session.cmake, sessions/*.in|.out
+                            test_cli_runner_selftest, run_cli_session.cmake,
+                            sessions/*.in|.out (+ optional .args|.status|.err)
   e2e/                      test_e2e (offline end to end through the CLI)
   live/                     test_live_binance (optional, real network)
   third_party/doctest/      doctest 2.5.3 (single header) and its CTest integration
@@ -254,7 +255,7 @@ Made on request after the testability changes, so not part of `production-change
 
 | File | Change |
 |------|--------|
-| `main.cpp` | `init(argc, argv)` reads `[-l <limit>]` (100 or 5000; default 100) and calls `defaultConnector().setDepthLimit(...)`; on invalid arguments it prints the problem and the usage to stderr and `main` returns 1 before creating the `Book`; `main` returns 0 explicitly |
+| `main.cpp` | `init(argc, argv)` reads `[-l <limit>]` (100 or 5000; default 100) and calls `defaultConnector().setDepthLimit(...)`; on invalid arguments it prints the problem and the usage to stdout and `main` returns 1 before creating the `Book`; `main` returns 0 explicitly |
 | `include/Connector.h` | `MarketDataConnector::setDepthLimit(int)`; `getDepthSnapshot` requests that many levels per side |
 | `src/Connector.cpp` | the Binance connector keeps the limit in a private member (initially 100, Binance's default) and passes it as `DepthParams::limit` |
 

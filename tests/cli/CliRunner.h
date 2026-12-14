@@ -1,9 +1,11 @@
 #pragma once
-// Runs main.cpp's command loop in process (cli/cli_main.cpp) with scripted stdin and captured
-// stdout. The CLI's `Book bk = {};` uses defaultConnector(), i.e. the process-wide fake
-// (clobtest::defaultFakeConnector()): script it before sending `a` commands.
+// Runs main.cpp's main() in process (cli/cli_main.cpp) with scripted stdin and captured stdout
+// (CliSession, runCli), or with command-line arguments, capturing stdout, stderr and the exit
+// status (runCliWithArgs). The CLI's `Book bk = {};` uses defaultConnector(), i.e. the
+// process-wide fake (clobtest::defaultFakeConnector()): script it before sending `a` commands.
 //
-// std::cin and std::cout are process-wide, so only one CliSession may exist at a time.
+// std::cin, std::cout and std::cerr are process-wide, so only one CLI run (a CliSession or a
+// runCliWithArgs call) may be active at a time.
 #include "TestHelpers.h"
 
 #include <atomic>
@@ -23,7 +25,7 @@ inline const std::string kHelpLine =
     "p - print symbol tree, h - help";
 // What the CLI prints at startup.
 inline const std::string kWelcome = "Welcome!\n" + kHelpLine + "\n";
-// What the CLI prints to stderr, after the problem, when its command-line arguments are invalid.
+// What the CLI prints to stdout, after the problem, when its command-line arguments are invalid.
 inline const std::string kUsage =
     "Usage: clob [-l <limit>] [-L <level>]\n"
     "  -l <limit>  price levels per side in each order book snapshot: 100 (default) or 5000\n"

@@ -31,6 +31,8 @@ namespace book_internal {
 
     bool checkEvents(Batch& eventsBatch, std::int64_t lastCheckedID, std::string symbol) {
         for (auto it = eventsBatch.begin(); it != eventsBatch.end();) {
+            // validate the parameters of each event
+            // (valid symbol)
             if (it->s != symbol) {
                 logMessage(common::LogLevel::Warn,
                            "{} event_discarded reason=wrong_or_missing_symbol U={} u={}",
@@ -39,6 +41,7 @@ namespace book_internal {
                 continue;
             }
 
+            // (valid event update ids)
             if (!it->u_uppercase || !it->u ||
                 *it->u_uppercase > *it->u) {
                 logMessage(common::LogLevel::Warn,
@@ -48,6 +51,7 @@ namespace book_internal {
                 continue;
             }
 
+            // (existing asks and bids pointers)
             if (!it->a || !it->b) {
                 logMessage(common::LogLevel::Warn,
                            "{} event_discarded reason=missing_depth_side U={} u={} bids_present={} asks_present={}",
@@ -59,6 +63,7 @@ namespace book_internal {
             const auto first = *it->u_uppercase;
             const auto last = *it->u;
 
+            // (valide numerical value of update ids)
             if (first < 0 || last < 0) {
                 logMessage(common::LogLevel::Warn,
                            "{} event_discarded reason=negative_update_id U={} u={}",
@@ -67,6 +72,7 @@ namespace book_internal {
                 continue;
             }
 
+            // check event is not stale
             if (last <= lastCheckedID) {
                 logMessage(common::LogLevel::Debug,
                            "{} event_discarded reason=stale u={} checked_id={}",
@@ -75,6 +81,7 @@ namespace book_internal {
                 continue;
             }
 
+            // check not gap has been detected
             if (first > lastCheckedID + 1) {
                 logMessage(common::LogLevel::Warn,
                            "{} update_gap expected={} received=[{},{}]",
@@ -82,6 +89,7 @@ namespace book_internal {
                 return false;
             }
 
+            // update the last seen id according to u
             lastCheckedID = last;
             ++it;
         }
@@ -92,6 +100,8 @@ namespace book_internal {
     void updateTree(auto& tree, const std::optional<Levels>& updates) {
         if (updates) {
             for (const auto& level : *updates) {
+                // valdiate update has valid
+                // price / quantity pointers
                 if (level.size() != 2) {
                     throw std::runtime_error("malformed price level");
                 }
@@ -99,12 +109,13 @@ namespace book_internal {
                 price p{level.at(0)};
                 quantity q{level.at(1)};
 
+                // validate numerical value
                 if (p <= price{0} || q < quantity{0})
                     throw std::runtime_error("Invalid price or quantity");
-
+                // erase the price point if quanity is 0
                 if (q == quantity{0}) {
                     tree.erase(p);
-                } else {
+                } else { // update price point
                     tree[p] = q;
                 }
             }
@@ -123,6 +134,7 @@ namespace book_internal {
         std::cout << "=============================" << std::endl;
     }
 
+    // template update tree to receive both types of trees
     template void updateTree(BidTree& tree, const std::optional<Levels>& updates);
     template void updateTree(AskTree& tree, const std::optional<Levels>& updates);
 }
@@ -136,6 +148,7 @@ Book::Book(MarketDataConnector& connector) : connector_(connector) {}
 void Book::applySnapshot(SymbolStruct& symbolStruct, const rest_api::DepthResponse& snapshot) {
     const auto started = timing::Clock::now();
 
+    // validate snapshot paramters
     if (!snapshot.last_update_id ||
         *snapshot.last_update_id < 0 ||
         !snapshot.bids ||
@@ -143,12 +156,16 @@ void Book::applySnapshot(SymbolStruct& symbolStruct, const rest_api::DepthRespon
         throw std::runtime_error("Malformed snapshot");
     }
 
+    // put the snapshot in temp trees so printing
+    // is consistent and trees are only blocked for swap
     BidTree tempBidTree = {};
     AskTree tempAskTree = {};
 
+    // update the trees according to snapshot
     updateTree(tempBidTree, snapshot.bids);
     updateTree(tempAskTree, snapshot.asks);
 
+    // swap the temp trees with the actual trees under lock
     {
         std::lock_guard lock(symbolStruct.bookMutex_);
         symbolStruct.bidTree_.swap(tempBidTree);
@@ -175,9 +192,12 @@ void Book::updateSymbolTree(SymbolStruct& symbolStruct, std::stop_token stop) {
         timing::Clock::time_point recoveryStarted;
         while(symbolStruct.stream_.safeSwapPending(eventsBatch, stop)) {
             if (!checkEvents(eventsBatch, symbolStruct.lastUpdateID, symbolStruct.symbol_)) {
+                // if events check failed, gap has been detected, start recovery
                 if (attemptedRecovery == 0) {
                     recoveryStarted = timing::Clock::now();
                 }
+                // only 3 consecutive recovery attempts
+                // until user intervention
                 if (attemptedRecovery >= 3) {
                     throw std::runtime_error("too many recovery attempts");
                 }
@@ -190,7 +210,10 @@ void Book::updateSymbolTree(SymbolStruct& symbolStruct, std::stop_token stop) {
                 performUpdate(symbolStruct, eventsBatch);
 
                 if (attemptedRecovery > 0) {
-                {
+                    {
+                        // update the symbol struct to reflect it current status
+                        // recovery is update in performRecovery, good is update
+                        // here as to make sure update has been performed
                         std::lock_guard lock(symbolStruct.bookMutex_);
                         symbolStruct.status_ = GOOD;
                     }
@@ -204,6 +227,7 @@ void Book::updateSymbolTree(SymbolStruct& symbolStruct, std::stop_token stop) {
             }
         }
     }
+    // connection, subscription, recovery error
     catch (const std::exception& e) {
         symbolStruct.terminated = true;
         logMessage(common::LogLevel::Error,
@@ -231,6 +255,9 @@ void Book::performUpdate(SymbolStruct& symbolStruct, Batch& eventsBatch) {
 
                 symbolStruct.lastUpdateID = last;
             }
+            // update tree can throw from invalid
+            // price / quantity, could be changed to recovery
+            // instead of fail-stop
             catch (...) {
                 symbolStruct.terminated = true;
                 throw;
@@ -266,6 +293,7 @@ void Book::start(SymbolStruct& state) {
     const auto& snapshot = state.stream_.getSnapshot();
     applySnapshot(state, snapshot);
 
+    // one worker per symbol, could be done from worker pool
     state.worker_ = std::jthread([this, &state](std::stop_token stop) {
         updateSymbolTree(state, stop);
     });
@@ -274,16 +302,22 @@ void Book::start(SymbolStruct& state) {
 int Book::addSymbol(std::string symbol) {
     bool inserted = false;
     try {
+        // try inserting the symbol into the registery
+        // SymbolStream will throw if symbol is invalid
+        // and a connection could not be established
         auto [it, insert] = symbols_.try_emplace(symbol, symbol, connector_);
         inserted = insert;
+        // if the insert was successful, start the updates
         if (insert) start(it->second);
         else if (it->second.terminated) {
+            // symbol was terminated and reinsterd,
+            // remove the old symbol and try starting again
             removeSymbol(symbol);
             auto [it, insert] = symbols_.try_emplace(symbol, symbol, connector_);
             inserted = insert;
             if (insert) start(it->second);
         }
-        else {
+        else { // symbol is already being watched
             return DUPLICATE;
         }
     }
@@ -317,11 +351,13 @@ int Book::removeSymbol(std::string symbol) {
     if (it == symbols_.end()) return NOT_FOUND;
 
     auto& worker = it->second.worker_;
+    // stop the worker and join it until it is finished
     if (worker.joinable()) {
         worker.request_stop();
         worker.join();
     }
 
+    // cleanup
     symbols_.erase(it);
     logMessage(common::LogLevel::Info, "{} symbol_removed", symbol);
     return OK;
@@ -334,6 +370,7 @@ void Book::printTrees(SymbolStruct& symbolStruct) {
     std::int64_t printedUpdateID;
     {
         std::lock_guard lock(symbolStruct.bookMutex_);
+        // dont print incomplete trees
         if (symbolStruct.terminated) {
             std::cout << "symbol terminated" << std::endl;
             return;
@@ -343,6 +380,8 @@ void Book::printTrees(SymbolStruct& symbolStruct) {
                       << " is recovering. Try again shortly.\n";
             return;
         }
+        // copy trees before printing to not lock
+        // them for updating
         tempBidTree = symbolStruct.bidTree_;
         tempAskTree = symbolStruct.askTree_;
         printedUpdateID = symbolStruct.lastUpdateID;
@@ -365,6 +404,7 @@ void Book::printSymbolTree(std::string symbol) {
 }
 
 void Book::printSymbols() {
+    // print the list of currently watched symbols
     for (const auto& [symbol, state] : symbols_) {
         std::cout << symbol << "\n";
     }

@@ -70,7 +70,7 @@ bool init(int argc, char* argv[]) {
         const std::string_view argument = argv[i];
         if (argument == "-l") {
             if (i + 1 == argc) {
-                std::cerr << "Missing limit after -l\n" << usage;
+                std::cout << "Missing limit after -l\n" << usage;
                 return false;
             }
             const std::string_view limit = argv[++i];
@@ -81,13 +81,13 @@ bool init(int argc, char* argv[]) {
                 depthLimit = 5000;
             }
             else {
-                std::cerr << "Invalid limit: " << limit << " (must be 100 or 5000)\n" << usage;
+                std::cout << "Invalid limit: " << limit << " (must be 100 or 5000)\n" << usage;
                 return false;
             }
         }
         else if (argument == "-L") {
             if (i + 1 == argc) {
-                std::cerr << "Missing level after -L\n" << usage;
+                std::cout << "Missing level after -L\n" << usage;
                 return false;
             }
             const std::string_view level = argv[++i];
@@ -97,12 +97,12 @@ bool init(int argc, char* argv[]) {
             else if (level == "e" || level == "E") logLevel = LogLevel::Error;
             else if (level == "n" || level == "N") logLevel = LogLevel::None;
             else {
-                std::cerr << "Invalid log level: " << level << " (must be d, i, w, e or n)\n" << usage;
+                std::cout << "Invalid log level: " << level << " (must be d, i, w, e or n)\n" << usage;
                 return false;
             }
         }
         else {
-            std::cerr << "Unknown argument: " << argument << "\n" << usage;
+            std::cout << "Unknown argument: " << argument << "\n" << usage;
             return false;
         }
     }
@@ -143,8 +143,10 @@ void run(Book& bk) {
 }
 
 int main(int argc, char* argv[]) {
+    // parse arguements and init the book
     if (!init(argc, argv)) return 1;
     Book bk = {};
+    // run the book-keeping
     run(bk);
     return 0;
 }

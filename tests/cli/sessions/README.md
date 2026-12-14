@@ -21,4 +21,4 @@ real executable uses the real Binance connector.
 | `input_after_quit` | nothing after `q` is executed | `q`, `h`, `l` |
 | `empty_input` | empty input prints only the welcome text and exits 0 | (empty) |
 | `depth_limit_5000` | `-l 5000` is accepted and the CLI runs as usual | arguments `-l 5000`; `h`, `q` |
-| `invalid_depth_limit` | an unsupported limit is rejected before the CLI starts: the problem and the usage on stderr, nothing on stdout, exit status 1 | arguments `-l 50`; `h`, `q` (never read) |
+| `invalid_depth_limit` | an unsupported limit is rejected before the CLI starts: the problem and the usage on stdout (no welcome), nothing on stderr, exit status 1 | arguments `-l 50`; `h`, `q` (never read) |

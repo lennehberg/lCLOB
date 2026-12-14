@@ -351,8 +351,8 @@ TEST_CASE("CLI - the -l option sets the snapshot depth limit") {
 // What: the limit given with -l is set on the connector before the CLI starts, so it applies
 // from the first order book snapshot on.
 // How: run with "-l 5000" and "a BTCUSDT", "p BTCUSDT", "q" (snapshot 7 scripted); the symbol is
-// added and printed, the CLI exits with status 0, and in the fake's call log "depthLimit:5000"
-// comes before "snapshot:BTCUSDT".
+// added and printed, the CLI exits with status 0, and in the fake's call log the last
+// "depthLimit:" entry before "snapshot:BTCUSDT" is "depthLimit:5000" (and 5000 is still set).
 TEST_CASE("CLI - the depth limit is set before the first snapshot request") {
     auto& fake = freshFake();
     fake.queueSnapshot("BTCUSDT", makeSnapshot(7, {{"100", "1"}}, {{"101", "2"}}));
@@ -360,8 +360,16 @@ TEST_CASE("CLI - the depth limit is set before the first snapshot request") {
     CHECK(run.status == 0);
     CHECK(run.out == kWelcome + "Symbol BTCUSDT added!\n" + "BTCUSDT trees (Last Update ID):7\nbids: \nprice: 100 quantity: 1\n" +
                          kSep + "asks: \nprice: 101 quantity: 2\n" + kSep + "quitting...\n");
-    REQUIRE(fake.logIndex("depthLimit:5000") >= 0);
-    CHECK(fake.logIndex("depthLimit:5000") < fake.logIndex("snapshot:BTCUSDT"));
+    // The last limit set before the snapshot request must be 5000 (not only the first one).
+    const auto log = fake.log();
+    const auto snapshot = std::find(log.begin(), log.end(), std::string("snapshot:BTCUSDT"));
+    REQUIRE(snapshot != log.end());
+    const auto lastLimit = std::find_if(std::make_reverse_iterator(snapshot), log.rend(),
+                                        [](const std::string& entry) { return entry.starts_with("depthLimit:"); });
+    REQUIRE(lastLimit != log.rend());
+    CHECK(*lastLimit == "depthLimit:5000");
+    REQUIRE(fake.depthLimit().has_value());
+    CHECK(*fake.depthLimit() == 5000);
     CHECK(fake.openConnections() == 0);
 }
 
@@ -409,11 +417,11 @@ TEST_CASE("CLI - the -L option sets the logger level") {
 }
 
 // What: invalid command-line arguments are rejected before anything starts: the CLI prints the
-// problem and the usage to stderr, nothing to stdout (no welcome, its input is never read),
+// problem and the usage to stdout (no welcome; its input is never read), nothing to stderr,
 // leaves the connector's depth limit and the process-wide logger unchanged, and exits with
 // status 1. Options are case-sensitive: -l configures depth, -L configures the logger.
 // How: for each invalid argument list, run with "h" as input and compare the exit status, stdout
-// (empty), stderr (exactly), the fake's depth limit (never set), and the logger's original level.
+// (exactly), stderr (empty), the fake's depth limit (never set), and the logger's original level.
 TEST_CASE("CLI - invalid arguments print the usage and exit with status 1") {
     RestoreLogLevel restore;
     struct Case {
@@ -449,8 +457,8 @@ TEST_CASE("CLI - invalid arguments print the usage and exit with status 1") {
         common::Logger::set_level(common::LogLevel::None);
         const auto run = runCliWithArgs(c.args, "h\n");
         CHECK(run.status == 1);
-        CHECK(run.out == "");
-        CHECK(run.err == c.problem + "\n" + kUsage);
+        CHECK(run.out == c.problem + "\n" + kUsage);
+        CHECK(run.err == "");
         CHECK_FALSE(fake.depthLimit().has_value());
         CHECK(common::Logger::level() == common::LogLevel::None);
     }
