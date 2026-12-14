@@ -7,14 +7,19 @@ connector boundary by a scripted fake. Live Binance smoke tests are optional and
 
 ## Quick start
 
+Install the [build prerequisites and Binance Spot connector](../README.md#prerequisites)
+first. Run the commands below from the repository root with `VCPKG_ROOT` set.
+The default build registers **185 offline tests**. Enabling live tests adds four more.
+The `-LE live` filter below keeps the run offline in either configuration.
+
 ```sh
 # Configure and build the application and the tests (the tests are on by default: CLOB_BUILD_TESTS=ON)
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-      -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+      -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 cmake --build build
 
 # Run every offline test (no network)
-ctest --test-dir build -j8 --output-on-failure
+ctest --test-dir build -LE live -j8 --output-on-failure
 ```
 
 The application alone still builds as before: `cmake --build build --target clob` (or configure
@@ -80,14 +85,14 @@ volumes are divided by the same factor.
 ```sh
 # AddressSanitizer + UndefinedBehaviorSanitizer
 cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCLOB_SANITIZERS=address,undefined \
-      -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+      -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 cmake --build build-asan
 ASAN_OPTIONS=halt_on_error=1:detect_stack_use_after_return=1 \
 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ctest --test-dir build-asan -j8 --output-on-failure
 
 # ThreadSanitizer
 cmake -S . -B build-tsan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCLOB_SANITIZERS=thread \
-      -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+      -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 cmake --build build-tsan
 TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1 ctest --test-dir build-tsan -j8 --output-on-failure
 ```
@@ -105,7 +110,7 @@ Clang source-based coverage (on Linux use `llvm-profdata`/`llvm-cov` instead of 
 cmake -S . -B build-cov -G Ninja -DCMAKE_BUILD_TYPE=Debug \
       -DCMAKE_CXX_FLAGS="-fprofile-instr-generate -fcoverage-mapping" \
       -DCMAKE_EXE_LINKER_FLAGS="-fprofile-instr-generate" \
-      -DCMAKE_TOOLCHAIN_FILE=$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake
+      -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake"
 cmake --build build-cov
 LLVM_PROFILE_FILE=$PWD/build-cov/prof/%p.profraw ctest --test-dir build-cov -j8
 xcrun llvm-profdata merge -sparse build-cov/prof/*.profraw -o build-cov/merged.profdata
@@ -282,33 +287,57 @@ actual `Logger::level()`, both option orders, repeated options and invalid argum
 
 ## Results
 
-Run on 2026-12-13, macOS arm64, Apple clang 21, Debug.
+### Verification on 14 December 2026
 
-* Offline suite: **178 / 178 passed** (about 3 s with `-j8`); the whole suite then passed 15
-  repeated runs (`--repeat until-fail:15`). Live: 3 / 3 passed against Binance.
-* AddressSanitizer + UndefinedBehaviorSanitizer: all 178 passed, no reports.
-* ThreadSanitizer: all 178 passed, no reports.
+The following runs used commit `dcb5ac1` on macOS arm64 with Apple Clang 21
+and binance-connector-cpp 4.0.0.
 
-### Coverage (offline suite)
+| Check | Result |
+|---|---|
+| Release build, offline suite | 185/185 passed |
+| Debug build, AddressSanitizer and UndefinedBehaviorSanitizer | 185/185 passed with no sanitizer reports |
+| Debug build, ThreadSanitizer | 185/185 passed with no sanitizer reports |
+| Repeated integration, concurrency, stress and end-to-end tests | All 65 cases passed 20 consecutive runs each |
+| Live Binance smoke tests | All four attempts failed during DNS resolution, before reaching Binance |
 
-| File | Lines | Branches | Not covered |
-|------|------:|---------:|-------------|
-| `src/Book.cpp` | 99.3 % (284/286) | 95.7 % (90/94) | the `catch (...)` for a log formatter that throws; one line llvm-cov attributes to a zero-count cleanup region (it runs: the line after it is counted over a thousand times). The 4 untaken branches cannot be taken in the current design: `if (inserted)` after a REST error (the snapshot is requested only after the insertion) and after the two WebSocket errors (they come from constructing the entry, before it), and `worker.joinable()` in `removeSymbol` (a watched symbol's worker has always been started). (`if (insert)` right after a removal shows both branches taken, but its false branch cannot happen either: llvm-cov counts it for the tests in which the new entry's constructor throws.) |
-| `src/Stream.cpp` | 100 % | 100 % | |
-| `include/Stream.h` | 100 % | – | |
-| `main.cpp` | 100 % | 95 % (38/40) | the two `switch` statements never get a status outside their cases |
-| `src/Connector.cpp` | 14.8 % | – | the real Binance adapter: run by the live tests only |
-| **Total** | **94.8 %** | **95.8 %** | 99.6 % of lines without `Connector.cpp` |
+To repeat the 65-case check, use a Release build and run
 
-### Mutation testing
+```sh
+ctest --test-dir build -j 6 -L 'integration|concurrency|stress|e2e' --repeat until-fail:20 --output-on-failure
+```
 
-To check that the tests detect real mistakes, 45 bugs were injected one at a time into a copy of
+A separate Release run with the corrected `Unknown symbol` message and matching
+CLI expectations also passed all 185 offline tests. Sanitizer and coverage results
+refer to `dcb5ac1`.
+
+The 13 December report recorded 178 offline passes and three live passes for an
+earlier suite. The current suite includes four live tests. Live latency measurements
+come from a separate market-data capture.
+
+### Offline coverage
+
+The [coverage build](#coverage) passed all 185 tests. The table covers the application
+sources and headers. LLVM reported profile mismatches for test helpers and doctest.
+The offline suite uses the fake connector, so coverage of the production network adapter is limited.
+
+| Source | Lines covered | Branches covered |
+|---|---:|---:|
+| `src/Book.cpp` | 297/299 (99.33%) | 92/96 (95.83%) |
+| `src/Stream.cpp` | 48/48 (100%) | 8/8 (100%) |
+| `src/Connector.cpp` | 5/28 (17.86%) | — |
+| `main.cpp` | 132/132 (100%) | 74/76 (97.37%) |
+| Headers in `include/` | 39/39 (100%) | — |
+| **Total** | **521/546 (95.42%)** | **174/180 (96.67%)** |
+
+### Earlier mutation testing
+
+In the earlier mutation run, 45 bugs were injected one at a time into a copy of
 the production code and the suite was run against each: off-by-one gap and stale checks in
 `checkEvents`, missing field/symbol/ID checks, `updateTree` validation and deletion, the book lock
 in `performUpdate`, snapshot application and validation, the recovery limit and its reset, the
 worker's failure handling (flag, message, stream stop), add/remove status mapping and cleanup,
 printing, the event queue (lost wake-ups, ordering, clearing, stop handling), the stream's
-shutdown order, and CLI parsing (`q`, `p`, line-based input). **All 45 are detected.** The last one
+shutdown order, and CLI parsing (`q`, `p`, line-based input). **The suite detected all 45.** The last one
 found -- dropping `terminated = true` from `performUpdate`'s error path, which would let a
 concurrent print show a half-applied book -- is covered by
 `performUpdate - a failing row marks the symbol terminated before the error leaves it`.
@@ -320,8 +349,7 @@ updates fails the torn-print test in 20 of 20 runs (6 of 20 before the probe thr
 
 ### Review of the tests themselves
 
-An independent review of the suite found weaknesses in the tests (not in the application). All
-are fixed:
+An earlier review led to these changes in the test suite.
 
 * Three tests that claim old or repeated events are dropped could not fail: replaying events up
   to the book's own ID, in order, rebuilds the same book. They now use old events that touch
@@ -338,21 +366,15 @@ are fixed:
   fails, a failed add whose cleanup `disconnect()` also throws, and an exception that is not a
   connector error while connecting.
 
-### Failing tests
+### Known CLI behavior
 
-None. Every test passes against the current code. No test was weakened to pass: where the
-current behavior looks questionable, the test asserts the actual behavior, says so in its name
-("current design" or "design gap"), and the behavior is listed below.
+The CLI tests compare output exactly, including spelling and whitespace.
+When changing a message, update the corresponding expectations in
+`tests/cli/test_cli.cpp` and any affected golden sessions.
 
-### Suspected defects (asserted as they are, not fixed)
-
-1. `main.cpp`: the unknown-symbol message is misspelled: `Unkown symbol: X`.
-2. `main.cpp`: `r` prints an extra empty line after `Symbol X removed!` (`"\n" << std::endl`).
-3. A terminated symbol prints `symbol terminated` without its name, and `l` lists it like any
-   other symbol (no marker).
-4. A worker prints its failure message (`<SYMBOL> <error> try adding back symbol.`) to `std::cout`
-   from its own thread, in several `<<` operations; it can interleave mid-line with output the
-   CLI is printing at the same moment.
+1. A successful removal prints an extra blank line.
+2. A terminated symbol prints `symbol terminated` without its name, and `l` lists it without a status marker.
+3. A worker writes its failure message to `std::cout` in several operations. Its output can interleave with CLI output.
 
 ### Design gaps and observations
 
@@ -360,8 +382,8 @@ current behavior looks questionable, the test asserts the actual behavior, says 
    keeps serving its last state indefinitely; nothing detects or reports staleness
    (`Symbol management - stalled feed keeps serving the last book (design gap)`).
 2. **Recovery failure policy**: a failed resync REST request (network error, rate limit, -1121)
-   terminates the symbol at once, with no retry or backoff, and three consecutive gap resyncs
-   that do not close the gap terminate it too; the user must add the symbol back by hand. There
+   terminates the worker when the connector throws. The connector may retry internally. Three consecutive snapshots
+   that do not close the gap also stop the worker. The user must add the symbol back by hand. There
    is no delay between resync attempts.
 3. `updateTree` is not atomic: rows of an event before a rejected row stay applied. The
    half-applied book is hidden because the symbol is marked terminated under the same lock and
@@ -370,7 +392,7 @@ current behavior looks questionable, the test asserts the actual behavior, says 
    duplicate prices, accepts a crossed book, and applies a resync snapshot older than the current
    book.
 5. Overlapping event ranges (`U <= last < u`) are accepted after the first event; harmless because
-   levels carry absolute quantities, but Binance guarantees `U = last + 1` there.
+   levels carry absolute quantities, and the next event normally starts at `last + 1`.
 6. The connector's `Decimal` parsing is lenient (`+5`, `1e2`, `.5`, `0010.5`, `-0`); `-0` counts as
    zero (removes the level) rather than as an invalid negative quantity.
 7. Symbols are passed verbatim (no upper-casing): `btcusdt` fails with the generic "add failed"
@@ -382,6 +404,8 @@ current behavior looks questionable, the test asserts the actual behavior, says 
 10. A terminated symbol's stream is stopped twice (by the worker, then on removal); harmless
     because unsubscribe/disconnect are idempotent.
 11. The pending-event queue is unbounded: a worker that cannot keep up grows it without limit.
+12. The initial snapshot is printable before the worker has checked all buffered events.
+    An immediate print may show the snapshot ID even when the first queued event will trigger recovery.
 
 ### Not tested
 
@@ -395,5 +419,5 @@ current behavior looks questionable, the test asserts the actual behavior, says 
 * That a printed book is never torn is checked by sampling (the control thread's prints and a
   probe thread), which could miss a rare interleaving: no test can stop the worker inside its
   critical section without changing the production code.
-* More than 1000 payloads before `on_message` (the connector's buffer limit): the callback is
-  registered immediately after subscribing, so this cannot happen in the current design.
+* More than 1000 payloads before `on_message` (the connector's buffer limit): the application registers
+  the callback immediately after subscribing. The tests do not exercise a delay at this point.

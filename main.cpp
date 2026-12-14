@@ -19,7 +19,7 @@
                 std::cout << "Symbol " << symbol << " add failed!" << std::endl;
                 break;
             case UNKNOWN_SYMBOL:
-                std::cout << "Unkown symbol: " << symbol << std::endl;
+                std::cout << "Unknown symbol: " << symbol << std::endl;
                 break;
             case DUPLICATE:
                 std::cout << "Symbol " << symbol << " already added!" << std::endl;

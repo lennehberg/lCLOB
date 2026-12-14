@@ -6,8 +6,23 @@ A C++20 application that reconstructs and maintains local, in-memory Binance Spo
 
 - CMake 3.24 or later, Ninja and Git
 - A C++20 compiler and standard library supporting `std::format`, `std::jthread` and `std::stop_token` (tested on macOS arm64 with Apple Clang 21)
-- [vcpkg](https://github.com/microsoft/vcpkg)
-- [binance-connector-cpp v4.0.0](https://github.com/binance/binance-connector-cpp), with its `spot` feature installed
+- `curl`, `zip`, `unzip` and `tar` to bootstrap [vcpkg](https://github.com/microsoft/vcpkg)
+- `make`, Perl with `IPC::Cmd` and `pkg-config` to build dependencies from source
+
+On macOS with Xcode Command Line Tools and Homebrew, install the remaining tools with
+
+```sh
+brew install cmake ninja pkgconf
+```
+
+Homebrew's `pkgconf` provides the `pkg-config` executable. On Ubuntu 24.04, install the build tools with
+
+```sh
+sudo apt-get update
+sudo apt-get install build-essential cmake ninja-build git curl zip unzip tar perl pkg-config
+```
+
+Run `pkg-config --version` to confirm it is on your `PATH` before installing the connector.
 
 The application and optional live tests require access to Binance's public Spot API and WebSocket streams. No API key, secret or account is required. The offline tests do not require network access at runtime.
 
@@ -22,7 +37,7 @@ git clone https://github.com/microsoft/vcpkg.git "$HOME/vcpkg"
 "$HOME/vcpkg/bootstrap-vcpkg.sh"
 ```
 
-Set the path to your vcpkg installation. The connector provides a vcpkg overlay port in its own repository; install the Spot connector from the tested release:
+Set the path to your vcpkg installation and install the Spot feature from the [v4.0.0 connector release](https://github.com/binance/binance-connector-cpp/tree/v4.0.0). Run these commands from the CLOB repository root so vcpkg uses the connector's overlay port in classic mode.
 
 ```sh
 export VCPKG_ROOT="$HOME/vcpkg"
@@ -36,7 +51,7 @@ If you already have those repositories locally, use their actual paths instead o
 
 ### 2. Configure and compile
 
-From the CLOB repository root:
+From the CLOB repository root, in the same shell where you set `VCPKG_ROOT`, run
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \

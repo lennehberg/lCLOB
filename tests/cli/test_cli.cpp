@@ -1,9 +1,8 @@
 // CLI tests (assignment section 12): main.cpp's command loop, run in process (cli/CliRunner.h)
 // with scripted stdin and captured stdout, over the process-wide fake connector. Input is read as
 // whitespace-separated tokens -- a command and its symbol may be on different lines -- and the
-// tests keep that behavior. Output strings are asserted exactly as main.cpp prints them; where
-// one has a defect (the "Unkown symbol" typo, the empty line after "removed!") the test asserts
-// the actual text and says so.
+// tests keep that behavior. Output checks include whitespace, even the extra blank line
+// after a successful removal.
 #include "BookTestAccess.h"
 #include "CliRunner.h"
 #include "FakeDefaultConnector.h"
@@ -84,8 +83,8 @@ TEST_CASE("CLI - l on an empty watchlist prints an empty line") {
     CHECK(runCli("l\n") == kWelcome + "\n");
 }
 
-// What: a prints one message per add Status: OK, DUPLICATE, UNKNOWN_SYMBOL (printed with the
-// "Unkown" typo -- asserted as printed), ADD_FAILED, CONNECTION_FAILED, CONNECTION_TIMEOUT.
+// What: a prints a distinct message for OK, DUPLICATE, UNKNOWN_SYMBOL, ADD_FAILED,
+// CONNECTION_FAILED and CONNECTION_TIMEOUT.
 // How: an interactive session; before each add the fake is scripted for that outcome; each
 // command's output is compared exactly.
 TEST_CASE("CLI - a prints the message for each add status") {
@@ -95,7 +94,7 @@ TEST_CASE("CLI - a prints the message for each add status") {
     CHECK(cli.run("a BTCUSDT") == "Symbol BTCUSDT added!\n");
     CHECK(cli.run("a BTCUSDT") == "Symbol BTCUSDT already added!\n");
     fake.queueSnapshotError("FOO", unknownSymbolError());
-    CHECK(cli.run("a FOO") == "Unkown symbol: FOO\n");
+    CHECK(cli.run("a FOO") == "Unknown symbol: FOO\n");
     fake.queueSnapshotError("ETHUSDT", restTimeoutError());
     CHECK(cli.run("a ETHUSDT") == "Symbol ETHUSDT add failed!\n");
     fake.failNextConnect(wsNetworkError());
@@ -219,7 +218,7 @@ TEST_CASE("CLI - an invalid command does not consume the next token") {
 TEST_CASE("CLI - an argument that looks like a command is taken as the symbol") {
     auto& fake = freshFake();
     fake.queueSnapshotError("q", unknownSymbolError());
-    CHECK(runCli("a q\nl\n") == kWelcome + "Unkown symbol: q\n" + "\n");
+    CHECK(runCli("a q\nl\n") == kWelcome + "Unknown symbol: q\n" + "\n");
     CHECK(fake.logIndex("subscribe#1:q") >= 0);
 }
 

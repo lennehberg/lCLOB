@@ -1,0 +1,44 @@
+# CMake and Ninja build output
+/build/
+/build-*/
+/cmake-build-*/
+/CMakeCache.txt
+/CMakeFiles/
+/cmake_install.cmake
+/CTestTestfile.cmake
+/Testing/
+/build.ninja
+/.ninja_deps
+/.ninja_log
+/install_manifest.txt
+/compile_commands.json
+/CMakeUserPresets.json
+
+# Local dependencies and generated compiler cache
+/vcpkg_installed/
+/.cache/
+
+# Compiled artifacts
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+*.dSYM/
+
+# Runtime logs
+*.log
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+
+# macOS metadata
+.DS_Store
+
+clob-performance-report.md
